@@ -1,0 +1,29 @@
+name: Gunluk Yemek Menusu
+
+on:
+  schedule:
+    # UTC Saatiyle 04:00 (Türkiye saatiyle 07:00)
+    # Yaz/Kış saatine göre 1 saat oynayabilir.
+    - cron: '0 4 * * *' 
+  workflow_dispatch: # Manuel çalıştırmak için buton ekler
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kodları Çek
+        uses: actions/checkout@v3
+
+      - name: Python Kur
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.9'
+
+      - name: Kütüphaneleri Yükle
+        run: pip install -r requirements.txt
+
+      - name: Botu Çalıştır
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python kykmenu.py
