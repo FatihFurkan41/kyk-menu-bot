@@ -1,7 +1,7 @@
 import os
 import requests
-import json
 import asyncio
+from bs4 import BeautifulSoup # HTML parçalamak için şart
 from datetime import datetime
 from telegram import Bot
 
@@ -9,98 +9,82 @@ from telegram import Bot
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
-# Senin bulduğun özel API URL'si
+# Senin bulduğun URL (Bu URL HTML parçasını JSON içinde döndürüyor)
 API_URL = "https://kykyemek.com/Menu/GetDailyMenu/Eski%C5%9Fehir?city=Eski%C5%9Fehir&mealType=false&monthShift=0"
 
-def get_todays_date_string():
-    """
-    Tarihi kontrol etmek için (Örn: 27)
-    """
-    return str(datetime.now().day)
-
-def fetch_menu_from_api():
+def fetch_menu_html_json():
     try:
-        # --- GÜVENLİK DUVARINI AŞMA BÖLÜMÜ ---
-        # Tarayıcının gönderdiği başlıkların aynısını gönderiyoruz.
+        # Header Spoofing (Yine gerekli, yoksa 403 yeriz)
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Referer': 'https://kykyemek.com/eskisehir-kyk-yemek-listesi/', # Çok Önemli: "Ben siteden geldim" diyor.
-            'X-Requested-With': 'XMLHttpRequest', # Çok Önemli: "Bu bir AJAX isteğidir" diyor.
-            'Accept': 'application/json, text/javascript, */*; q=0.01',
-            'Accept-Language': 'tr-TR,tr;q=0.9',
+            'Referer': 'https://kykyemek.com/eskisehir-kyk-yemek-listesi/',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Accept': '*/*',
         }
         
-        # Requests Session kullanarak Cookie'leri otomatik yönetelim
         session = requests.Session()
-        
-        # 1. Adım: Önce ana sayfaya git ki "Cookie" alalım (Ziyaretçi damgası)
+        # Önce ana sayfaya değip cookie alalım
         session.get("https://kykyemek.com/eskisehir-kyk-yemek-listesi/", headers=headers)
         
-        # 2. Adım: Şimdi API'ye elimizdeki Cookie ve Header ile istek atalım
+        # API isteği
         response = session.get(API_URL, headers=headers)
         
         if response.status_code != 200:
-            return f"Erişim Reddedildi! Kod: {response.status_code}\n(Header ayarları sunucu tarafından engelleniyor olabilir.)"
+            return f"Hata! Sunucu kodu: {response.status_code}"
 
-        # Gelen veri JSON formatındadır
+        # 1. Aşama: JSON'u aç
         try:
-            data = response.json()
+            json_data = response.json()
         except:
-            return "Veri çekildi ama JSON formatında değil. API yapısı değişmiş olabilir."
+            return "Veri JSON formatında gelmedi."
+            
+        # 2. Aşama: JSON içindeki HTML kodunu al
+        html_content = json_data.get('html', '')
+        
+        if not html_content:
+            return "JSON döndü ama içinde 'html' verisi yok."
 
-        # --- VERİYİ AYIKLAMA (PARSING) ---
-        # Gelen JSON'un yapısı genelde şöyledir:
-        # { "Success": true, "Data": [ { "Day": "1", "FoodList": [...] }, ... ] }
-        # Veya direkt liste olabilir. Aşağıda genel bir tarama yapıyoruz.
+        # 3. Aşama: HTML'i Parse Et (Reklamları temizle)
+        soup = BeautifulSoup(html_content, 'html.parser')
         
-        bugunun_gunu = get_todays_date_string()
-        print(f"Aranan Gün: {bugunun_gunu}")
+        # HTML içindeki sadece metinleri al, satır satır böl
+        satirlar = soup.get_text(separator="\n").splitlines()
         
-        menu_text = ""
+        menu_items = []
         
-        # Eğer data direkt bir listeyse
-        liste = data if isinstance(data, list) else data.get("Data", [])
-        
-        if not liste:
-            # Belki yapı farklıdır, tüm JSON'u string olarak inceleyelim (Debug için)
-            return f"API yanıtı beklendiği gibi değil. Yanıt başı: {str(data)[:100]}"
+        # Filtreleme Döngüsü
+        for satir in satirlar:
+            temiz = satir.strip()
+            
+            # Boş veya çok kısa satırları atla
+            if len(temiz) < 3: continue
+            
+            # Reklam veya gereksiz UI metinlerini filtrele
+            yasakli = ["reklam", "banner", "indir", "yükle", "kapat", "google"]
+            if any(y in temiz.lower() for y in yasakli):
+                continue
+            
+            menu_items.append(f"• {temiz}")
 
-        for gun_verisi in liste:
-            # API'de gün genelde "Day" veya "Tarih" key'i ile gelir. 
-            # Örnek: "Day": "2" veya "Date": "02.12.2025"
-            # Bu kısım JSON yapısına göre küçük bir ayar gerektirebilir.
+        if not menu_items:
+            return "Menü HTML'i çekildi ama yemek isimleri ayrıştırılamadı."
             
-            # Tahmini key'leri kontrol edelim
-            api_gun = str(gun_verisi.get("Day", gun_verisi.get("Gun", "")))
-            
-            # Gelen gün "2" ise ve bugün ayın 2'siyse:
-            if api_gun == bugunun_gunu or ("." in api_gun and api_gun.startswith(f"{bugunun_gunu}.")):
-                
-                # Yemek listesini al
-                yemekler = gun_verisi.get("FoodList", gun_verisi.get("Yemekler", []))
-                
-                if isinstance(yemekler, str): # Bazen string olarak gelir "Yemek1, Yemek2"
-                     menu_text = yemekler.replace(",", "\n• ")
-                elif isinstance(yemekler, list): # Liste ise
-                    menu_text = "\n".join([f"• {y['Name']}" if isinstance(y, dict) else f"• {y}" for y in yemekler])
-                
-                break # Bugünü bulduk, döngüden çık
+        # İlk 15 satırı al (Fazlası genelde footer vs. olur)
+        ozet_menu = "\n".join(menu_items[:15])
         
-        if not menu_text:
-            return f"📅 Ayın {bugunun_gunu}. günü için menü bulunamadı veya tarih eşleşmedi."
-            
-        return f"🥘 *Eskişehir KYK Menüsü (Bugün)*\n\n{menu_text}"
+        bugun = datetime.now().strftime("%d %B %Y")
+        return f"🥘 *Eskişehir KYK - {bugun}*\n\n{ozet_menu}"
 
     except Exception as e:
         return f"Bot Hatası: {str(e)}"
 
 async def main():
     if not TOKEN or not CHAT_ID:
-        print("HATA: Token veya ChatID eksik!")
+        print("HATA: Token/ChatID eksik.")
         return
 
     bot = Bot(token=TOKEN)
-    mesaj = fetch_menu_from_api()
+    mesaj = fetch_menu_html_json()
     print(mesaj)
     
     await bot.send_message(chat_id=CHAT_ID, text=mesaj, parse_mode="Markdown")
