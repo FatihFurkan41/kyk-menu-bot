@@ -1,15 +1,19 @@
 import os
 import requests
-import asyncio
+from bs4 import BeautifulSoup
 from datetime import datetime
+import locale
+import asyncio
 from telegram import Bot
 
-# --- AYARLAR (GitHub Secrets'tan gelecek) ---
+# --- AYARLAR ---
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
-# --- TARİH FORMATLAMA (SUNUCUDAN BAĞIMSIZ) ---
-# GitHub sunucularında Türkçe dil paketi olmayabilir, manuel tanımlıyoruz.
+# Site URL'si (Eskişehir için)
+SITE_URL = "https://kykyemek.com/eskisehir-kyk-yemek-listesi/"
+
+# Türkçe Tarih Ayarları
 TR_AYLAR = {
     1: "Ocak", 2: "Şubat", 3: "Mart", 4: "Nisan", 5: "Mayıs", 6: "Haziran",
     7: "Temmuz", 8: "Ağustos", 9: "Eylül", 10: "Ekim", 11: "Kasım", 12: "Aralık"
@@ -20,87 +24,95 @@ TR_GUNLER = {
 
 def get_todays_date_string():
     """
-    API'daki tarih formatını oluşturur: '27 Kasım 2025 Perşembe'
+    Sitenin kullandığı tarih formatını oluşturur.
+    Örn: '1 Aralık 2025' veya '01 Aralık 2025' (Siteye göre esnetilmeli)
+    kykyemek.com genelde '1 Aralık 2025' formatını kullanır.
     """
     now = datetime.now()
-    # API'daki formatta gün başında '0' yok (01 Kasım değil, 1 Kasım)
-    gun = now.day 
+    gun = now.day
     ay = TR_AYLAR[now.month]
     yil = now.year
-    haftanin_gunu = TR_GUNLER[now.weekday()]
-    
-    return f"{gun} {ay} {yil} {haftanin_gunu}"
+    # Not: Bu site bazen günü yazıyor bazen yazmıyor, sadece tarihi aramak daha güvenli.
+    return f"{gun} {ay} {yil}"
 
-def fetch_menu():
+def scrape_menu():
     try:
-        # --- SENİN BULDUĞUN CURLCONVERTER KODU ---
         headers = {
-            'accept': '*/*',
-            'accept-language': 'tr-TR,tr;q=0.7',
-            'referer': 'https://www.kykmenusu.com/',
-            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            # Diğer headerları basitleştirdim, user-agent yeterli genelde.
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         }
-
-        # URL'deki 'Eskisehir' kısmını değiştirmedim. 
-        # Eğer hata verirse Türkçe karakterle 'Eskişehir' dene.
-        response = requests.get('https://www.kykmenusu.com/api/getMeal/Eskisehir', headers=headers)
+        response = requests.get(SITE_URL, headers=headers)
         
         if response.status_code != 200:
-            return f"API Hatası oluştu! Kod: {response.status_code}"
+            return f"Siteye ulaşılamadı. Kod: {response.status_code}"
 
-        data = response.json()
-        
-        # --- TARİH KONTROLÜ VE AYIKLAMA ---
+        soup = BeautifulSoup(response.content, 'html.parser')
+
+        # Tarihi oluştur
         target_date = get_todays_date_string()
-        print(f"Bugünün Tarihi (Aranan): {target_date}")
+        print(f"Aranan Tarih: {target_date}")
+
+        # Tüm metni satır satır alıyoruz (En basit ve hatasız yöntem)
+        # HTML tagleriyle uğraşmak yerine gördüğü metni okuyoruz.
+        lines = soup.get_text(separator="\n").splitlines()
         
-        breakfast_text = ""
-        dinner_text = ""
+        menu_found = False
+        captured_menu = []
+        capture_count = 0
         
-        found = False
-        
-        for item in data:
-            # API'dan gelen tarih ile bugünün tarihi eşleşiyor mu?
-            if item.get("date") == target_date:
-                found = True
-                
-                # Yemekleri listele
-                yemekler = "\n".join([f"• {y}" for y in item.get("menu", [])])
-                kalori = item.get("calories", "")
-                
-                if item.get("meal_type") == "breakfast":
-                    breakfast_text = f"🍳 *KAHVALTI*\n{yemekler}\n_{kalori}_\n"
-                elif item.get("meal_type") == "dinner":
-                    dinner_text = f"🥘 *AKŞAM YEMEĞİ*\n{yemekler}\n_{kalori}_\n"
-        
-        if not found:
-            return f"📅 {target_date} tarihi için henüz liste yayınlanmamış."
+        # Satırları gez
+        for i, line in enumerate(lines):
+            clean_line = line.strip()
             
-        # Mesajı Birleştir
-        full_message = f"📢 *Eskişehir KYK - {target_date}*\n\n"
-        
-        if breakfast_text:
-            full_message += breakfast_text + "\n"
-        if dinner_text:
-            full_message += dinner_text
+            # Tarihi bulduk mu?
+            if target_date in clean_line:
+                # Tarih bulundu, sonraki satırları okumaya başla
+                menu_found = True
+                captured_menu.append(f"📅 *{clean_line}*") # Başlık olarak ekle
+                continue
             
-        return full_message
+            if menu_found:
+                # Boş satırları atla
+                if not clean_line:
+                    continue
+                
+                # Durma koşulları (Başka bir tarih veya gereksiz bilgi görünce dur)
+                # Eğer satırda başka bir yıl (örn 2025) varsa muhtemelen bir sonraki güne geçtik.
+                if any(ay in clean_line for ay in TR_AYLAR.values()) and str(datetime.now().year) in clean_line:
+                    break
+                
+                # Genelde menü 5-10 satır sürer. 
+                # Gereksiz "Yorum yap", "Puan ver" gibi metinleri filtrele.
+                keywords_to_ignore = ["kalori", "puan", "yorum", "listesi", "kyk", "yemek"]
+                
+                # Çok kısa satırları veya anahtar kelimeleri ele (Yemek ismi genelde temizdir)
+                if len(clean_line) > 3 and not any(k in clean_line.lower() for k in keywords_to_ignore):
+                    captured_menu.append(f"• {clean_line}")
+                    capture_count += 1
+                
+                # 15 satırdan fazla çektiysek muhtemelen menü bitmiştir, durdur.
+                if capture_count > 12:
+                    break
+        
+        if not menu_found:
+            return f"📅 {target_date} tarihi için sitede bir eşleşme bulunamadı.\n(Format değişmiş olabilir)"
+        
+        if len(captured_menu) <= 1:
+            return "Tarih bulundu ama yemekler çekilemedi."
+
+        return "\n".join(captured_menu)
 
     except Exception as e:
-        return f"Bot hatası: {str(e)}"
+        return f"Scraping Hatası: {str(e)}"
 
 async def main():
     if not TOKEN or not CHAT_ID:
-        print("HATA: GitHub Secrets (Token/ChatID) tanımlanmamış!")
+        print("HATA: Secrets eksik!")
         return
 
     bot = Bot(token=TOKEN)
-    mesaj = fetch_menu()
+    mesaj = scrape_menu()
+    print(mesaj)
     
-    print(mesaj) # Konsol çıktısı (Loglar için)
-    
-    # Telegram'a gönder
     await bot.send_message(chat_id=CHAT_ID, text=mesaj, parse_mode="Markdown")
 
 if __name__ == "__main__":
