@@ -24,7 +24,7 @@ jobs:
       - name: Kütüphaneleri Yükle
         # requirements.txt varsa onu kullan, yoksa direkt elle yükle
         run: |
-          pip install requests python-telegram-bot
+          pip install requests python-telegram-bot beautifulsoup4
 
       - name: Botu Çalıştır
         env:
