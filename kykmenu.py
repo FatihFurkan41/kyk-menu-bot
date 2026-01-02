@@ -12,6 +12,7 @@ CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 # Linkler
 URL_KAHVALTI = "https://kykyemek.com/Menu/GetDailyMenu/Eski%C5%9Fehir?city=Eski%C5%9Fehir&mealType=false&monthShift=0"
 URL_AKSAM = "https://kykyemek.com/Menu/GetDailyMenu/Eski%C5%9Fehir?city=Eski%C5%9Fehir&mealType=true&monthShift=0"
+ANA_SAYFA_URL = "https://kykyemek.com/eskisehir-kyk-yemek-listesi/"
 
 # Türkçe Tarih Yardımcıları
 TR_AYLAR = {
@@ -21,7 +22,7 @@ TR_AYLAR = {
 
 def get_today_search_string():
     """
-    Örn: '2 Aralık 2025'
+    Örn: '2 Aralık 2025' veya '2 Ocak 2026'
     """
     now = datetime.now()
     gun = now.day
@@ -29,26 +30,32 @@ def get_today_search_string():
     yil = now.year
     return f"{gun} {ay} {yil}"
 
-def parse_menu_from_url(session, url, search_date):
+def parse_menu_from_url(session, url, search_date, label="Menü"):
     """
     Verilen URL'den HTML çeker, parse eder ve search_date'e göre menüyü döndürür.
-    Döndürdüğü: (Tam Tarih Başlığı, Menü İçeriği Stringi)
     """
+    print(f"⏳ {label} verisi çekiliyor...")
     try:
+        # Access Denied hatasını aşmak için güçlendirilmiş headerlar
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Referer': 'https://kykyemek.com/eskisehir-kyk-yemek-listesi/',
+            'Referer': ANA_SAYFA_URL, # Referans sayfa eklendi
             'X-Requested-With': 'XMLHttpRequest',
             'Accept': '*/*',
+            'Accept-Language': 'tr-TR,tr;q=0.9',
         }
         
-        response = session.get(url, headers=headers)
+        # Timeout eklendi (20 saniye)
+        response = session.get(url, headers=headers, timeout=20)
+        
         if response.status_code != 200:
+            print(f"❌ {label} Erişim Hatası: {response.status_code}")
             return None, "Sunucu hatası."
 
         try:
             json_data = response.json()
         except:
+            print(f"❌ {label} JSON okunamadı.")
             return None, "Veri okunamadı."
             
         html_content = json_data.get('html', '')
@@ -61,6 +68,10 @@ def parse_menu_from_url(session, url, search_date):
         menu_items = []
         yakalama_basladi = False
         tam_tarih_basligi = ""
+        
+        # --- DİNAMİK YIL TESPİTİ (Fix) ---
+        # "2025" yerine o anki yılı (2026 vb.) alıyoruz.
+        current_year = str(datetime.now().year)
         
         for satir in satirlar:
             temiz = satir.strip()
@@ -78,8 +89,8 @@ def parse_menu_from_url(session, url, search_date):
             
             # 2. Menüyü Al
             else:
-                # Başka bir tarihe geçtiysek dur
-                if any(ay in temiz for ay in TR_AYLAR.values()) and "2025" in temiz:
+                # Başka bir tarihe geçtiysek dur (Dinamik Yıl Kontrolü)
+                if any(ay in temiz for ay in TR_AYLAR.values()) and current_year in temiz:
                     break 
                 
                 # Gereksizleri filtrele
@@ -90,11 +101,14 @@ def parse_menu_from_url(session, url, search_date):
                 menu_items.append(f"• {temiz}")
         
         if not yakalama_basladi:
+            print(f"⚠️ {label} tarihi bulunamadı.")
             return None, "Bu öğün için liste henüz girilmemiş."
             
+        print(f"✅ {label} başarıyla alındı.")
         return tam_tarih_basligi, "\n".join(menu_items)
 
     except Exception as e:
+        print(f"❌ {label} Hatası: {str(e)}")
         return None, f"Hata: {str(e)}"
 
 async def main():
@@ -106,23 +120,25 @@ async def main():
     
     # Ortak session (Cookie yönetimi için)
     session = requests.Session()
-    # Ana sayfaya bir kere değip cookie alalım
+    
+    # Ana sayfaya bir kere değip cookie alalım (Access Denied çözümü)
+    print("🍪 Siteye giriş yapılıyor...")
     try:
-        session.get("https://kykyemek.com/eskisehir-kyk-yemek-listesi/", headers={'User-Agent': 'Mozilla/5.0'})
-    except:
-        pass
+        session.get(ANA_SAYFA_URL, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+    except Exception as e:
+        print(f"⚠️ Ana sayfaya bağlanırken hata: {e}")
 
     bugun_str = get_today_search_string()
     print(f"Bot Çalışıyor... Aranan: {bugun_str}")
 
     # 1. Kahvaltıyı Çek
-    baslik_k, menu_kahvalti = parse_menu_from_url(session, URL_KAHVALTI, bugun_str)
+    baslik_k, menu_kahvalti = parse_menu_from_url(session, URL_KAHVALTI, bugun_str, "Kahvaltı")
     
     # 2. Akşam Yemeğini Çek
-    baslik_a, menu_aksam = parse_menu_from_url(session, URL_AKSAM, bugun_str)
+    baslik_a, menu_aksam = parse_menu_from_url(session, URL_AKSAM, bugun_str, "Akşam")
     
     # Başlık Belirleme (Hangisi doluysa onun başlığını alalım)
-    ana_baslik = baslik_k if baslik_k else (baslik_a if baslik_a else f"{bugun_str} (Başlık Bulunamadı)")
+    ana_baslik = baslik_k if baslik_k else (baslik_a if baslik_a else f"{bugun_str}")
 
     # Mesajı Birleştirme
     final_mesaj = f"🌟 *{ana_baslik}* 🌟\n"
@@ -138,9 +154,18 @@ async def main():
 
     final_mesaj += "Afiyet olsun! 🍞"
     
-    print(final_mesaj) # Konsolda kontrol
+    # --- UZUN MESAJ KORUMASI (Fix) ---
+    # Telegram limiti 4096 karakterdir. Aşarsa kısaltıyoruz.
+    if len(final_mesaj) > 4096:
+        print("⚠️ Mesaj çok uzun, kısaltılıyor...")
+        final_mesaj = final_mesaj[:4000] + "\n\n...(Mesaj çok uzundu, kesildi)..."
     
-    await bot.send_message(chat_id=CHAT_ID, text=final_mesaj, parse_mode="Markdown")
+    print("📤 Telegram'a gönderiliyor...")
+    try:
+        await bot.send_message(chat_id=CHAT_ID, text=final_mesaj, parse_mode="Markdown")
+        print("✅ Başarıyla gönderildi.")
+    except Exception as e:
+        print(f"❌ Telegram Gönderim Hatası: {e}")
 
 if __name__ == "__main__":
     asyncio.run(main())
