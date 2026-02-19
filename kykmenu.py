@@ -112,16 +112,19 @@ def parse_menu_from_url(session, url, search_date, label="Menü"):
         return None, f"Hata: {str(e)}"
 
 async def main():
-    if not TOKEN or not CHAT_ID:
-        print("HATA: Token/ChatID eksik.")
+    # Secret'tan gelen virgüllü metni alıyoruz
+    chat_id_gizli_veri = os.environ.get("TELEGRAM_CHAT_ID")
+    
+    if not TOKEN or not chat_id_gizli_veri:
+        print("HATA: Token veya ChatID eksik.")
         return
+
+    # Virgüllerden bölüp bir listeye çeviriyoruz (Boşlukları temizleyerek)
+    HEDEF_ID_LISTESI = [cid.strip() for cid in chat_id_gizli_veri.split(",") if cid.strip()]
 
     bot = Bot(token=TOKEN)
     
-    # Ortak session (Cookie yönetimi için)
     session = requests.Session()
-    
-    # Ana sayfaya bir kere değip cookie alalım (Access Denied çözümü)
     print("🍪 Siteye giriş yapılıyor...")
     try:
         session.get(ANA_SAYFA_URL, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
@@ -131,41 +134,37 @@ async def main():
     bugun_str = get_today_search_string()
     print(f"Bot Çalışıyor... Aranan: {bugun_str}")
 
-    # 1. Kahvaltıyı Çek
     baslik_k, menu_kahvalti = parse_menu_from_url(session, URL_KAHVALTI, bugun_str, "Kahvaltı")
-    
-    # 2. Akşam Yemeğini Çek
     baslik_a, menu_aksam = parse_menu_from_url(session, URL_AKSAM, bugun_str, "Akşam")
     
-    # Başlık Belirleme (Hangisi doluysa onun başlığını alalım)
     ana_baslik = baslik_k if baslik_k else (baslik_a if baslik_a else f"{bugun_str}")
 
-    # Mesajı Birleştirme
     final_mesaj = f"🌟 *{ana_baslik}* 🌟\n"
     final_mesaj += "➖➖➖➖➖➖➖➖➖➖\n\n"
 
-    # Kahvaltı Bloğu
     final_mesaj += "🍳 *KAHVALTI MENÜSÜ*\n"
     final_mesaj += f"{menu_kahvalti}\n\n"
     
-    # Akşam Bloğu
     final_mesaj += "🥘 *AKŞAM YEMEĞİ*\n"
     final_mesaj += f"{menu_aksam}\n\n"
 
     final_mesaj += "Afiyet olsun! 🍞"
     
-    # --- UZUN MESAJ KORUMASI (Fix) ---
-    # Telegram limiti 4096 karakterdir. Aşarsa kısaltıyoruz.
     if len(final_mesaj) > 4096:
         print("⚠️ Mesaj çok uzun, kısaltılıyor...")
         final_mesaj = final_mesaj[:4000] + "\n\n...(Mesaj çok uzundu, kesildi)..."
     
-    print("📤 Telegram'a gönderiliyor...")
-    try:
-        await bot.send_message(chat_id=CHAT_ID, text=final_mesaj, parse_mode="Markdown")
-        print("✅ Başarıyla gönderildi.")
-    except Exception as e:
-        print(f"❌ Telegram Gönderim Hatası: {e}")
+    print(f"📤 Telegram'a gönderiliyor... (Toplam {len(HEDEF_ID_LISTESI)} hedef bulundu)")
+    
+    # --- ÇOKLU GÖNDERİM DÖNGÜSÜ ---
+    for hedef_id in HEDEF_ID_LISTESI:
+        try:
+            await bot.send_message(chat_id=hedef_id, text=final_mesaj, parse_mode="Markdown")
+            print(f"✅ Başarıyla gönderildi -> {hedef_id}")
+            # Telegram'ın spam korumasına takılmamak için her mesaj arasına çok kısa bir bekleme koyuyoruz
+            await asyncio.sleep(0.5) 
+        except Exception as e:
+            print(f"❌ Gönderim Hatası ({hedef_id}): {e}")
 
 if __name__ == "__main__":
     asyncio.run(main())
