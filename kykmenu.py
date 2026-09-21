@@ -41,7 +41,7 @@ def get_nice_title():
 def format_menu_item(yemek_adi, kalori):
     """
     Yemek adını ve (varsa) kalorisini Telegram için şık formata sokar.
-    Örn: "• Mercimek Çorba (140 kcal)"
+    Örn: "• Mercimek Çorba _(140 kcal)_"
     """
     if not yemek_adi:
         return None
@@ -49,8 +49,9 @@ def format_menu_item(yemek_adi, kalori):
     yemek_temiz = str(yemek_adi).strip().replace("*", "").replace("_", "")
     kalori_temiz = str(kalori).strip().replace("*", "").replace("_", "")
     
-    if kalori_temiz:
-        return f"• {yemek_temiz} _{({kalori_temiz} kcal)}_"
+    if kalori_temiz and kalori_temiz != "None":
+        # HATANIN DÜZELTİLDİĞİ YER BURASI: Süslü parantez karmaşası giderildi.
+        return f"• {yemek_temiz} _({kalori_temiz} kcal)_"
     else:
         return f"• {yemek_temiz}"
 
@@ -82,15 +83,10 @@ def parse_menu_from_url(session, url, search_date, label="Menü"):
         
         menu_items = []
         
-        # Liste içinde bugünün tarihini (Örn: "2026-09-21") bul
         for gunluk_veri in json_data:
             api_tarih = gunluk_veri.get("date", "")
             
-            # Aradığımız tarih bu blokta mı?
             if search_date in api_tarih:
-                
-                # --- YENİ JSON YAPISINA GÖRE PARSING ---
-                # Sırasıyla 1., 2., 3., 4. yemekleri ve kalorilerini alıyoruz
                 
                 y1 = format_menu_item(gunluk_veri.get("first"), gunluk_veri.get("firstCalories"))
                 if y1: menu_items.append(y1)
@@ -104,12 +100,11 @@ def parse_menu_from_url(session, url, search_date, label="Menü"):
                 y4 = format_menu_item(gunluk_veri.get("fourth"), gunluk_veri.get("fourthCalories"))
                 if y4: menu_items.append(y4)
                 
-                # Toplam Kalori (İsteğe Bağlı)
                 toplam_kalori = gunluk_veri.get("totalCalories")
                 if toplam_kalori:
                     menu_items.append(f"\n⚡ *Toplam:* {toplam_kalori} kcal")
                     
-                break # Bugünü bulduk, döngüden çık
+                break 
         
         if not menu_items:
             print(f"⚠️ {label} için {search_date} tarihi bulunamadı.")
