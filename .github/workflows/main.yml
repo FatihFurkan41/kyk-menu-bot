@@ -1,1 +1,35 @@
+name: Gunluk Yemek Menusu
+
+on:
+  schedule:
+    # UTC saatiyle 04:00 (Türkiye saatiyle 07:00)
+    - cron: '12 4 * * *'
+  
+  # Manuel tetiklemek için buton ekler
+  workflow_dispatch:
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu Çek (Checkout)
+        uses: actions/checkout@v3
+
+      - name: Python Kurulumu
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.9'
+
+      - name: Kütüphaneleri Yükle
+        # requirements.txt varsa onu kullan, yoksa direkt elle yükle
+        run: |
+          pip install requests python-telegram-bot beautifulsoup4
+
+      - name: Botu Çalıştır
+        env:
+          # BURASI ÇOK ÖNEMLİ: Secrets'ları Python'a aktarıyoruz
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python kykmenu.py
 
