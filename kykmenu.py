@@ -1,7 +1,6 @@
 import os
 import requests
 import asyncio
-from bs4 import BeautifulSoup
 from datetime import datetime
 from telegram import Bot
 
@@ -9,10 +8,9 @@ from telegram import Bot
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
-# Linkler
+# Yeni Linkler (JSON Liste dönen API)
 URL_KAHVALTI = "https://kykyemekliste.com/yurt-tunnel/menu/liste?cityId=26&mealType=0"
 URL_AKSAM = "https://kykyemekliste.com/yurt-tunnel/menu/liste?cityId=26&mealType=1"
-ANA_SAYFA_URL = "https://kykyemek.com/eskisehir-kyk-yemek-listesi/"
 
 # Türkçe Tarih Yardımcıları
 TR_AYLAR = {
@@ -22,7 +20,7 @@ TR_AYLAR = {
 
 def get_today_search_string():
     """
-    Örn: '2 Aralık 2025' veya '2 Ocak 2026'
+    Örn: '21 Eylül 2026'
     """
     now = datetime.now()
     gun = now.day
@@ -32,20 +30,15 @@ def get_today_search_string():
 
 def parse_menu_from_url(session, url, search_date, label="Menü"):
     """
-    Verilen URL'den HTML çeker, parse eder ve search_date'e göre menüyü döndürür.
+    Yeni API'den gelen tertemiz JSON Listesini parse eder.
     """
     print(f"⏳ {label} verisi çekiliyor...")
     try:
-        # Access Denied hatasını aşmak için güçlendirilmiş headerlar
         headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Referer': ANA_SAYFA_URL, # Referans sayfa eklendi
-            'X-Requested-With': 'XMLHttpRequest',
-            'Accept': '*/*',
-            'Accept-Language': 'tr-TR,tr;q=0.9',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+            'Accept': 'application/json',
         }
         
-        # Timeout eklendi (20 saniye)
         response = session.get(url, headers=headers, timeout=20)
         
         if response.status_code != 200:
@@ -58,49 +51,41 @@ def parse_menu_from_url(session, url, search_date, label="Menü"):
             print(f"❌ {label} JSON okunamadı.")
             return None, "Veri okunamadı."
             
-        html_content = json_data.get('html', '')
-        if not html_content:
-            return None, "Liste boş."
+        # Yeni API bir liste dönüyor. Liste değilse hata ver.
+        if not isinstance(json_data, list):
+            return None, "Beklenmeyen API yanıtı (Liste dönmedi)."
 
-        soup = BeautifulSoup(html_content, 'html.parser')
-        satirlar = soup.get_text(separator="\n").splitlines()
+        if not json_data:
+            return None, "Liste boş."
         
         menu_items = []
-        yakalama_basladi = False
         tam_tarih_basligi = ""
         
-        # --- DİNAMİK YIL TESPİTİ (Fix) ---
-        # "2025" yerine o anki yılı (2026 vb.) alıyoruz.
-        current_year = str(datetime.now().year)
-        
-        for satir in satirlar:
-            temiz = satir.strip()
-            if len(temiz) < 2: continue
+        # Liste içinde bugünün tarihini bul
+        for gunluk_veri in json_data:
+            api_tarih = gunluk_veri.get("date", "")
             
-            # Telegram Markdown Hack (Yıldız temizliği)
-            temiz = temiz.replace("*", "").replace("_", "") 
-            
-            # 1. Tarihi Ara
-            if not yakalama_basladi:
-                if search_date in temiz:
-                    yakalama_basladi = True
-                    tam_tarih_basligi = temiz
-                    continue 
-            
-            # 2. Menüyü Al
-            else:
-                # Başka bir tarihe geçtiysek dur (Dinamik Yıl Kontrolü)
-                if any(ay in temiz for ay in TR_AYLAR.values()) and current_year in temiz:
-                    break 
+            # Eğer aradığımız "21 Eylül 2026" API'deki "21 Eylül 2026 Pazartesi" içinde varsa:
+            if search_date in api_tarih:
+                tam_tarih_basligi = api_tarih
                 
-                # Gereksizleri filtrele
-                yasakli = ["reklam", "banner", "indir", "yükle", "kapat", "google", "kalori"]
-                if any(y in temiz.lower() for y in yasakli):
-                    continue
+                # Menü listesini al
+                yemekler = gunluk_veri.get("menu", [])
+                kalori = gunluk_veri.get("calories", "")
                 
-                menu_items.append(f"• {temiz}")
+                # Yemekleri Telegram formatına uygun hale getir
+                for yemek in yemekler:
+                    temiz_yemek = str(yemek).strip().replace("*", "").replace("_", "")
+                    if temiz_yemek:
+                        menu_items.append(f"• {temiz_yemek}")
+                
+                # Kalori bilgisini ekle
+                if kalori:
+                    menu_items.append(f"_{kalori}_")
+                    
+                break # Bugünü bulduk, döngüden çık
         
-        if not yakalama_basladi:
+        if not menu_items:
             print(f"⚠️ {label} tarihi bulunamadı.")
             return None, "Bu öğün için liste henüz girilmemiş."
             
@@ -112,24 +97,16 @@ def parse_menu_from_url(session, url, search_date, label="Menü"):
         return None, f"Hata: {str(e)}"
 
 async def main():
-    # Secret'tan gelen virgüllü metni alıyoruz
     chat_id_gizli_veri = os.environ.get("TELEGRAM_CHAT_ID")
     
     if not TOKEN or not chat_id_gizli_veri:
         print("HATA: Token veya ChatID eksik.")
         return
 
-    # Virgüllerden bölüp bir listeye çeviriyoruz (Boşlukları temizleyerek)
     HEDEF_ID_LISTESI = [cid.strip() for cid in chat_id_gizli_veri.split(",") if cid.strip()]
 
     bot = Bot(token=TOKEN)
-    
     session = requests.Session()
-    print("🍪 Siteye giriş yapılıyor...")
-    try:
-        session.get(ANA_SAYFA_URL, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
-    except Exception as e:
-        print(f"⚠️ Ana sayfaya bağlanırken hata: {e}")
 
     bugun_str = get_today_search_string()
     print(f"Bot Çalışıyor... Aranan: {bugun_str}")
@@ -156,12 +133,10 @@ async def main():
     
     print(f"📤 Telegram'a gönderiliyor... (Toplam {len(HEDEF_ID_LISTESI)} hedef bulundu)")
     
-    # --- ÇOKLU GÖNDERİM DÖNGÜSÜ ---
     for hedef_id in HEDEF_ID_LISTESI:
         try:
             await bot.send_message(chat_id=hedef_id, text=final_mesaj, parse_mode="Markdown")
             print(f"✅ Başarıyla gönderildi -> {hedef_id}")
-            # Telegram'ın spam korumasına takılmamak için her mesaj arasına çok kısa bir bekleme koyuyoruz
             await asyncio.sleep(0.5) 
         except Exception as e:
             print(f"❌ Gönderim Hatası ({hedef_id}): {e}")
