@@ -10,8 +10,8 @@ TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
 # Linkler
-URL_KAHVALTI = "https://kykyemek.com/Menu/GetDailyMenu/Eski%C5%9Fehir?city=Eski%C5%9Fehir&mealType=false&monthShift=0"
-URL_AKSAM = "https://kykyemek.com/Menu/GetDailyMenu/Eski%C5%9Fehir?city=Eski%C5%9Fehir&mealType=true&monthShift=0"
+URL_KAHVALTI = "https://kykyemekliste.com/yurt-tunnel/menu/liste?cityId=26&mealType=0"
+URL_AKSAM = "https://kykyemekliste.com/yurt-tunnel/menu/liste?cityId=26&mealType=1"
 ANA_SAYFA_URL = "https://kykyemek.com/eskisehir-kyk-yemek-listesi/"
 
 # Türkçe Tarih Yardımcıları
