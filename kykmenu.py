@@ -8,11 +8,11 @@ from telegram import Bot
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
-# Yeni Linkler (JSON Liste dönen API)
+# Linkler (Örn: Eskişehir için cityId=26)
 URL_KAHVALTI = "https://kykyemekliste.com/yurt-tunnel/menu/liste?cityId=26&mealType=0"
 URL_AKSAM = "https://kykyemekliste.com/yurt-tunnel/menu/liste?cityId=26&mealType=1"
 
-# Türkçe Tarih Yardımcıları (Gösterim İçin)
+# Türkçe Tarih Yardımcıları
 TR_AYLAR = {
     1: "Ocak", 2: "Şubat", 3: "Mart", 4: "Nisan", 5: "Mayıs", 6: "Haziran",
     7: "Temmuz", 8: "Ağustos", 9: "Eylül", 10: "Ekim", 11: "Kasım", 12: "Aralık"
@@ -38,11 +38,27 @@ def get_nice_title():
     haftanin_gunu = TR_GUNLER[now.weekday()]
     return f"{gun} {ay} {yil} {haftanin_gunu}"
 
+def format_menu_item(yemek_adi, kalori):
+    """
+    Yemek adını ve (varsa) kalorisini Telegram için şık formata sokar.
+    Örn: "• Mercimek Çorba (140 kcal)"
+    """
+    if not yemek_adi:
+        return None
+        
+    yemek_temiz = str(yemek_adi).strip().replace("*", "").replace("_", "")
+    kalori_temiz = str(kalori).strip().replace("*", "").replace("_", "")
+    
+    if kalori_temiz:
+        return f"• {yemek_temiz} _{({kalori_temiz} kcal)}_"
+    else:
+        return f"• {yemek_temiz}"
+
 def parse_menu_from_url(session, url, search_date, label="Menü"):
     print(f"⏳ {label} verisi çekiliyor... (Aranan: {search_date})")
     try:
         headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
             'Accept': 'application/json',
         }
         
@@ -70,19 +86,28 @@ def parse_menu_from_url(session, url, search_date, label="Menü"):
         for gunluk_veri in json_data:
             api_tarih = gunluk_veri.get("date", "")
             
-            # API'den gelen "2026-09-21T00:00:00" içinde "2026-09-21" geçiyorsa:
+            # Aradığımız tarih bu blokta mı?
             if search_date in api_tarih:
-                yemekler = gunluk_veri.get("menu", [])
-                kalori = gunluk_veri.get("calories", "")
                 
-                # Yemekleri formatla
-                for yemek in yemekler:
-                    temiz_yemek = str(yemek).strip().replace("*", "").replace("_", "")
-                    if temiz_yemek:
-                        menu_items.append(f"• {temiz_yemek}")
+                # --- YENİ JSON YAPISINA GÖRE PARSING ---
+                # Sırasıyla 1., 2., 3., 4. yemekleri ve kalorilerini alıyoruz
                 
-                if kalori:
-                    menu_items.append(f"_{kalori}_")
+                y1 = format_menu_item(gunluk_veri.get("first"), gunluk_veri.get("firstCalories"))
+                if y1: menu_items.append(y1)
+                
+                y2 = format_menu_item(gunluk_veri.get("second"), gunluk_veri.get("secondCalories"))
+                if y2: menu_items.append(y2)
+                
+                y3 = format_menu_item(gunluk_veri.get("third"), gunluk_veri.get("thirdCalories"))
+                if y3: menu_items.append(y3)
+                
+                y4 = format_menu_item(gunluk_veri.get("fourth"), gunluk_veri.get("fourthCalories"))
+                if y4: menu_items.append(y4)
+                
+                # Toplam Kalori (İsteğe Bağlı)
+                toplam_kalori = gunluk_veri.get("totalCalories")
+                if toplam_kalori:
+                    menu_items.append(f"\n⚡ *Toplam:* {toplam_kalori} kcal")
                     
                 break # Bugünü bulduk, döngüden çık
         
@@ -109,9 +134,7 @@ async def main():
     bot = Bot(token=TOKEN)
     session = requests.Session()
 
-    # 1. API'de aranacak tarih: "2026-09-21"
     bugun_api_str = get_api_search_date()
-    # 2. Mesajda gösterilecek başlık: "21 Eylül 2026 Pazartesi"
     guzel_baslik = get_nice_title()
     
     print(f"Bot Çalışıyor... API'de aranacak tarih: {bugun_api_str}")
@@ -119,7 +142,6 @@ async def main():
     menu_kahvalti = parse_menu_from_url(session, URL_KAHVALTI, bugun_api_str, "Kahvaltı")
     menu_aksam = parse_menu_from_url(session, URL_AKSAM, bugun_api_str, "Akşam Yemeği")
     
-    # Mesajı Birleştirme
     final_mesaj = f"🌟 *{guzel_baslik}* 🌟\n"
     final_mesaj += "➖➖➖➖➖➖➖➖➖➖\n\n"
 
