@@ -1,166 +1,113 @@
 import os
+import datetime
 import requests
-import asyncio
-from datetime import datetime
-from telegram import Bot
 
-# --- AYARLAR ---
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
-CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+CHAT_IDS_RAW = os.environ.get("TELEGRAM_CHAT_ID", "")
+CHAT_IDS = [cid.strip() for cid in CHAT_IDS_RAW.split(",") if cid.strip()]
 
-# Linkler (Örn: Eskişehir için cityId=26)
-URL_KAHVALTI = "https://kykyemekliste.com/yurt-tunnel/menu/liste?cityId=26&mealType=0"
-URL_AKSAM = "https://kykyemekliste.com/yurt-tunnel/menu/liste?cityId=26&mealType=1"
+CITY_ID = 26  # Eskişehir
+BASE_URL = "https://kykyemekliste.com/yurt-tunnel/menu/liste"
 
-# Türkçe Tarih Yardımcıları
-TR_AYLAR = {
-    1: "Ocak", 2: "Şubat", 3: "Mart", 4: "Nisan", 5: "Mayıs", 6: "Haziran",
-    7: "Temmuz", 8: "Ağustos", 9: "Eylül", 10: "Ekim", 11: "Kasım", 12: "Aralık"
+HEADERS = {
+    "accept": "*/*",
+    "accept-language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "referer": "https://kykyemekliste.com/",
+    "sec-ch-ua": '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "sec-fetch-dest": "empty",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-site": "same-origin",
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
 }
-TR_GUNLER = {
-    0: "Pazartesi", 1: "Salı", 2: "Çarşamba", 3: "Perşembe", 4: "Cuma", 5: "Cumartesi", 6: "Pazar"
-}
 
-def get_api_search_date():
-    """
-    API'de aramak için '2026-09-21' (YYYY-MM-DD) formatını döndürür.
-    """
-    return datetime.now().strftime("%Y-%m-%d")
+def fetch_today_menu(meal_type, target_date):
+    params = {"cityId": CITY_ID, "mealType": meal_type}
+    resp = requests.get(BASE_URL, params=params, headers=HEADERS, timeout=15)
+    resp.raise_for_status()
+    data = resp.json()
+    for item in data:
+        if item.get("date") == target_date:
+            return item
+    return None
 
-def get_nice_title():
-    """
-    Telegram mesajının tepesinde şık görünmesi için: '21 Eylül 2026 Pazartesi'
-    """
-    now = datetime.now()
-    gun = now.day
-    ay = TR_AYLAR[now.month]
-    yil = now.year
-    haftanin_gunu = TR_GUNLER[now.weekday()]
-    return f"{gun} {ay} {yil} {haftanin_gunu}"
+def format_meal_section(title, item):
+    if not item:
+        return f"*{title}*\n• Menü bilgisi bulunamadı.\n"
 
-def format_menu_item(yemek_adi, kalori):
-    """
-    Yemek adını ve (varsa) kalorisini Telegram için şık formata sokar.
-    Örn: "• Mercimek Çorba _(140 kcal)_"
-    """
-    if not yemek_adi:
-        return None
-        
-    yemek_temiz = str(yemek_adi).strip().replace("*", "").replace("_", "")
-    kalori_temiz = str(kalori).strip().replace("*", "").replace("_", "")
-    
-    if kalori_temiz and kalori_temiz != "None":
-        # HATANIN DÜZELTİLDİĞİ YER BURASI: Süslü parantez karmaşası giderildi.
-        return f"• {yemek_temiz} _({kalori_temiz} kcal)_"
-    else:
-        return f"• {yemek_temiz}"
+    lines = [f"*{title}*"]
+    fields = [
+        ("first", "firstCalories"),
+        ("second", "secondCalories"),
+        ("third", "thirdCalories"),
+        ("fourth", "fourthCalories"),
+    ]
+    for food_key, cal_key in fields:
+        food = (item.get(food_key) or "").strip()
+        cal = (item.get(cal_key) or "").strip()
+        if food:
+            if cal:
+                lines.append(f"• {food} _({cal} kcal)_")
+            else:
+                lines.append(f"• {food}")
 
-def parse_menu_from_url(session, url, search_date, label="Menü"):
-    print(f"⏳ {label} verisi çekiliyor... (Aranan: {search_date})")
-    try:
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-            'Accept': 'application/json',
-        }
-        
-        response = session.get(url, headers=headers, timeout=20)
-        
-        if response.status_code != 200:
-            print(f"❌ {label} Erişim Hatası: {response.status_code}")
-            return "Sunucu hatası."
+    total_cal = item.get("totalCalories")
+    if total_cal:
+        lines.append(f"🔥 *Toplam:* {total_cal} kcal")
 
-        try:
-            json_data = response.json()
-        except:
-            print(f"❌ {label} JSON okunamadı.")
-            return "Veri okunamadı."
-            
-        if not isinstance(json_data, list):
-            return "Beklenmeyen API yanıtı (Liste dönmedi)."
+    return "\n".join(lines) + "\n"
 
-        if not json_data:
-            return "Liste boş."
-        
-        menu_items = []
-        
-        for gunluk_veri in json_data:
-            api_tarih = gunluk_veri.get("date", "")
-            
-            if search_date in api_tarih:
-                
-                y1 = format_menu_item(gunluk_veri.get("first"), gunluk_veri.get("firstCalories"))
-                if y1: menu_items.append(y1)
-                
-                y2 = format_menu_item(gunluk_veri.get("second"), gunluk_veri.get("secondCalories"))
-                if y2: menu_items.append(y2)
-                
-                y3 = format_menu_item(gunluk_veri.get("third"), gunluk_veri.get("thirdCalories"))
-                if y3: menu_items.append(y3)
-                
-                y4 = format_menu_item(gunluk_veri.get("fourth"), gunluk_veri.get("fourthCalories"))
-                if y4: menu_items.append(y4)
-                
-                toplam_kalori = gunluk_veri.get("totalCalories")
-                if toplam_kalori:
-                    menu_items.append(f"\n⚡ *Toplam:* {toplam_kalori} kcal")
-                    
-                break 
-        
-        if not menu_items:
-            print(f"⚠️ {label} için {search_date} tarihi bulunamadı.")
-            return "Bu öğün için liste henüz girilmemiş."
-            
-        print(f"✅ {label} başarıyla alındı.")
-        return "\n".join(menu_items)
-
-    except Exception as e:
-        print(f"❌ {label} Hatası: {str(e)}")
-        return f"Hata: {str(e)}"
-
-async def main():
-    chat_id_gizli_veri = os.environ.get("TELEGRAM_CHAT_ID")
-    
-    if not TOKEN or not chat_id_gizli_veri:
-        print("HATA: Token veya ChatID eksik.")
+def send_telegram_message(text):
+    if not TOKEN or not CHAT_IDS:
+        print("❌ HATA: TELEGRAM_TOKEN veya TELEGRAM_CHAT_ID ortam değişkeni eksik!")
         return
 
-    HEDEF_ID_LISTESI = [cid.strip() for cid in chat_id_gizli_veri.split(",") if cid.strip()]
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    for chat_id in CHAT_IDS:
+        payload = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "Markdown"
+        }
+        r = requests.post(url, json=payload, timeout=15)
+        if r.status_code == 200:
+            print(f"✅ KYK menüsü gönderildi: {chat_id}")
+        else:
+            print(f"❌ Gönderim hatası ({chat_id}): {r.text}")
 
-    bot = Bot(token=TOKEN)
-    session = requests.Session()
+def main():
+    now = datetime.datetime.now()
+    target_date = now.strftime("%Y-%m-%d")
+    display_date = now.strftime("%d.%m.%Y")
 
-    bugun_api_str = get_api_search_date()
-    guzel_baslik = get_nice_title()
-    
-    print(f"Bot Çalışıyor... API'de aranacak tarih: {bugun_api_str}")
+    print(f"Tarih kontrol ediliyor: {target_date}")
 
-    menu_kahvalti = parse_menu_from_url(session, URL_KAHVALTI, bugun_api_str, "Kahvaltı")
-    menu_aksam = parse_menu_from_url(session, URL_AKSAM, bugun_api_str, "Akşam Yemeği")
-    
-    final_mesaj = f"🌟 *{guzel_baslik}* 🌟\n"
-    final_mesaj += "➖➖➖➖➖➖➖➖➖➖\n\n"
+    try:
+        breakfast = fetch_today_menu(0, target_date)
+        dinner = fetch_today_menu(1, target_date)
+    except Exception as e:
+        print(f"❌ API bağlantı hatası: {e}")
+        return
 
-    final_mesaj += "🍳 *KAHVALTI MENÜSÜ*\n"
-    final_mesaj += f"{menu_kahvalti}\n\n"
-    
-    final_mesaj += "🥘 *AKŞAM YEMEĞİ*\n"
-    final_mesaj += f"{menu_aksam}\n\n"
+    if not breakfast and not dinner:
+        print("⚠️ Bugün için KYK menü kaydı bulunamadı.")
+        return
 
-    final_mesaj += "Afiyet olsun! 🍞"
-    
-    if len(final_mesaj) > 4096:
-        print("⚠️ Mesaj çok uzun, kısaltılıyor...")
-        final_mesaj = final_mesaj[:4000] + "\n\n...(Mesaj çok uzundu, kesildi)..."
-    
-    print(f"📤 Telegram'a gönderiliyor... (Toplam {len(HEDEF_ID_LISTESI)} hedef)")
-    
-    for hedef_id in HEDEF_ID_LISTESI:
-        try:
-            await bot.send_message(chat_id=hedef_id, text=final_mesaj, parse_mode="Markdown")
-            print(f"✅ Başarıyla gönderildi -> {hedef_id}")
-            await asyncio.sleep(0.5) 
-        except Exception as e:
-            print(f"❌ Gönderim Hatası ({hedef_id}): {e}")
+    message = (
+        f"🍽 *ESKİŞEHİR KYK YEMEK MENÜSÜ*\n"
+        f"📅 *Tarih:* {display_date}\n\n"
+        f"{format_meal_section('🍳 KAHVALTI', breakfast)}\n"
+        f"{format_meal_section('🍲 AKŞAM YEMEĞİ', dinner)}"
+    )
+
+    send_telegram_message(message)
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
